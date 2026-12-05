@@ -4,6 +4,7 @@
 #
 #  在【落地服务器】上跑：为该机测出握手最快、且满足 Reality 要求
 #  (TLS1.3 + h2 + X25519) 的 SNI 候选，供 VLESS-Reality dest 选用。
+#  套了 Cloudflare CDN 的站点会被自动识别并标记为「不推荐」。
 #
 #  用法:
 #    ./reality-sni-check.sh                 # 无参数 → 进交互菜单(选测试项)
@@ -44,7 +45,7 @@ set -u
 # 分类键: cdn cloud tech fin edu media social gaming ecom region  (用 -c 选，见 -h)
 
 GRP_cdn=(                      # 全球 CDN / anycast，任何区就近命中，最干净
-  www.cloudflare.com
+  www.cloudflare.com          # 套 Cloudflare CDN 的站会被自动标记「不推荐」，留作对照
   www.apple.com
   www.icloud.com
   gateway.icloud.com
@@ -4255,6 +4256,55 @@ host_sni_risk() {
   return 1
 }
 
+# ---------------- Cloudflare CDN 识别 ----------------
+# 套了 Cloudflare CDN 的站点不适合作 Reality dest/SNI，一律标记为不推荐：
+#   1) Reality 会把未通过认证的连接原样转发给 dest；dest 在 Cloudflare 上时，落地机等于
+#      一台公开的 Cloudflare 反代，被扫到后会被人当「优选 IP」蹭流量。
+#   2) 这类域名只会解析到 Cloudflare anycast 网段，而落地机 IP 不在其中，SNI 与 IP 归属对不上。
+# 判定(任一命中): 响应头 Server: cloudflare / 实际连接(或解析)到的 IP 落在 Cloudflare 官方网段。
+# 网段来源: https://www.cloudflare.com/ips/ ，变动极少；更新时同步 CF_IPV4_CIDRS 与下方 IPv6 前缀。
+CF_LABEL="✗ Cloudflare CDN 不推荐"
+CF_IPV4_CIDRS=(
+  173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22
+  141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20
+  197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13
+  104.24.0.0/14 172.64.0.0/13 131.0.72.0/22
+)
+
+# IP 是否属于 Cloudflare 官方网段 (纯 bash，不依赖 ipcalc 等外部工具)
+ip_in_cloudflare() {
+  local ip="${1,,}" cidr bits net mask ipn o1 o2 o3 o4
+  ip="${ip#::ffff:}"                      # IPv4-mapped IPv6
+  if [[ "$ip" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+    ipn=$(( (10#${BASH_REMATCH[1]} << 24) | (10#${BASH_REMATCH[2]} << 16) | (10#${BASH_REMATCH[3]} << 8) | 10#${BASH_REMATCH[4]} ))
+    for cidr in "${CF_IPV4_CIDRS[@]}"; do
+      bits="${cidr#*/}"
+      IFS=. read -r o1 o2 o3 o4 <<< "${cidr%/*}"
+      net=$(( (o1 << 24) | (o2 << 16) | (o3 << 8) | o4 ))
+      mask=$(( (0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF ))
+      (( (ipn & mask) == net )) && return 0
+    done
+    return 1
+  fi
+  # IPv6 官方段: 六个 /32 + 2a06:98c0::/29(=98c0~98c7)，看前两组即可
+  case "$ip" in
+    2400:cb00:*|2606:4700:*|2803:f800:*|2405:b500:*|2405:8100:*|2c0f:f248:*|2a06:98c[0-7]:*) return 0 ;;
+  esac
+  return 1
+}
+
+# 解析域名的全部 IP (curl 没拿到真实对端 IP 时的兜底；没有 getent 就静默跳过)
+resolve_ips() {
+  command -v getent >/dev/null 2>&1 || return 0
+  { timeout "$TIMEOUT" getent ahosts "$1" 2>/dev/null || timeout "$TIMEOUT" getent hosts "$1" 2>/dev/null; } \
+    | awk '{print $1}' | awk '!seen[$0]++'
+}
+
+# curl 是否走了代理 (走代理时 remote_ip 是代理地址，不能拿来判断归属)
+curl_via_proxy() {
+  [[ -n "${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}" ]]
+}
+
 REGION_KEYS=(global us eu jp hk sg cn au kr)
 region_label() {
   case "$1" in
@@ -4302,7 +4352,7 @@ else
   C_B=""; C_G=""; C_Y=""; C_R=""; C_D=""; C_C=""; NC=""
 fi
 
-usage() { grep '^#' "$0" | sed '/^#!/d; s/^# \{0,1\}//' | head -22; exit 0; }
+usage() { grep '^#' "$0" | sed '/^#!/d; s/^# \{0,1\}//' | head -23; exit 0; }
 
 die() {
   printf "%s错误: %s%s\n" "$C_R" "$*" "$NC" >&2
@@ -4402,9 +4452,9 @@ normalize_host() {
   printf '%s' "$h"
 }
 
-# 探测单个站点，输出: "minHandshake tls13 h2 tempkey chain httpcode certok"
+# 探测单个站点，输出: "minHandshake tls13 h2 tempkey chain httpcode certok cdn"  (cdn: cf=Cloudflare / -)
 probe_host() {
-  local host="$1" best="" code="-" line ac hc
+  local host="$1" best="" code="-" line ac hc hdr rip seen_ip="" cdn="-"
 
   # 详情：一次 openssl -showcerts 拿 TLS1.3 / ALPN(h2) / 临时密钥(X25519) / 证书链层数 / 证书验证结果
   local so tls13="no" h2="no" tempkey="-" chain=0 certok="no"
@@ -4426,15 +4476,33 @@ probe_host() {
   # 延迟：只测 TLS 握手(time_appconnect)——这正是 Reality 关心的、与 HTTP 层无关。
   #   用 --http1.1 避开部分站(Akamai 等)对裸 curl 的 h2 INTERNAL_ERROR；
   #   即使 HTTP 被拦(code=000/403)，握手时间仍有效，照常采用，不再误判失败。
+  #   同一次请求顺带把响应头(-D -)和对端 IP(remote_ip)拿回来，用于识别 Cloudflare CDN，不额外发包。
   for _ in $(seq 1 "$ROUNDS"); do
-    line=$(curl -sS -o /dev/null --http1.1 --max-time "$TIMEOUT" \
-        -w "%{time_appconnect} %{http_code}" "https://${host}/" 2>/dev/null)
-    ac="${line%% *}"; hc="${line##* }"
+    hdr=$(curl -sS -o /dev/null -D - --http1.1 --max-time "$TIMEOUT" \
+        -w '\n__SNI__ %{time_appconnect} %{http_code} %{remote_ip}\n' "https://${host}/" 2>/dev/null | tr -d '\r\0')
+    line=$(grep '^__SNI__ ' <<< "$hdr" | tail -1)
+    ac=""; hc=""; rip=""
+    read -r _ ac hc rip <<< "$line"
     if [[ -n "$ac" && "$ac" != "0.000000" && "$ac" != "0" ]]; then
       [[ -n "$hc" && "$hc" != "000" ]] && code="$hc"
       if [[ -z "$best" ]] || awk "BEGIN{exit !($ac < $best)}"; then best="$ac"; fi
     fi
+    [[ -n "$rip" ]] && seen_ip="$rip"
+    if [[ "$cdn" != "cf" ]]; then
+      if grep -qiE '^server:[[:space:]]*cloudflare' <<< "$hdr"; then
+        cdn="cf"
+      elif [[ -n "$rip" ]] && ip_in_cloudflare "$rip"; then
+        cdn="cf"
+      fi
+    fi
   done
+
+  # 没拿到真实对端 IP (curl 全失败 / 走了代理) → 用 DNS 解析结果兜底判断 Cloudflare 归属
+  if [[ "$cdn" != "cf" ]] && { [[ -z "$seen_ip" ]] || curl_via_proxy; }; then
+    while IFS= read -r rip; do
+      [[ -n "$rip" ]] && ip_in_cloudflare "$rip" && { cdn="cf"; break; }
+    done < <(resolve_ips "$host")
+  fi
 
   # curl 一次握手时间都没拿到，但 openssl 握手其实成功 → 用 openssl 计时兜底
   if [[ -z "$best" && "$handshake_ok" == "yes" && "$certok" == "yes" ]]; then
@@ -4449,34 +4517,38 @@ probe_host() {
     fi
   fi
 
-  [[ -z "$best" ]] && { printf 'FAIL %s %s %s %s %s %s' "$tls13" "$h2" "$tempkey" "$chain" "$code" "$certok"; return; }
-  printf '%s %s %s %s %s %s %s' "$best" "$tls13" "$h2" "$tempkey" "$chain" "$code" "$certok"
+  [[ -z "$best" ]] && { printf 'FAIL %s %s %s %s %s %s %s' "$tls13" "$h2" "$tempkey" "$chain" "$code" "$certok" "$cdn"; return; }
+  printf '%s %s %s %s %s %s %s %s' "$best" "$tls13" "$h2" "$tempkey" "$chain" "$code" "$certok" "$cdn"
 }
 
 # 表头
 print_header() {
-  printf "\n${C_B}%-24s %10s  %-6s %-4s %-14s %-4s %-5s %s${NC}\n" \
-    "SNI 站点" "握手(s)" "TLS1.3" "h2" "临时密钥" "链" "HTTP" "合规"
+  # 中文是双宽字符，printf 的 %-Ns 按字符/字节数补齐会错位，表头直接按显示宽度手排
+  printf "\n${C_B}%s${NC}\n" \
+    "SNI 站点                    握手(s)  TLS1.3 h2   临时密钥       链   HTTP  合规"
   printf "${C_D}%s${NC}\n" "--------------------------------------------------------------------------------------------"
 }
 
 # 单行渲染 + 收集用于排序 (host|ac|qualify)
 RESULTS=()
 render_row() {
-  local host="$1" out ac tls13 h2 tempkey chain code certok qualify mark result_tag ac_disp x25519="no" sni_risk="" reality_block=""
+  local host="$1" out ac tls13 h2 tempkey chain code certok cdn qualify mark result_tag ac_disp x25519="no" sni_risk="" reality_block=""
   out=$(probe_host "$host")
-  read -r ac tls13 h2 tempkey chain code certok <<< "$out"
+  read -r ac tls13 h2 tempkey chain code certok cdn <<< "$out"
 
   if [[ "$ac" == "FAIL" ]]; then
+    # 握手没测出来也照样标出 Cloudflare CDN (靠 DNS 归属识别到的)
+    local fail_note="✗" fail_tag="no"
+    [[ "$cdn" == "cf" ]] && { fail_note="$CF_LABEL"; fail_tag="cf"; }
     if [[ "$tls13" == "yes" && "$certok" != "yes" ]]; then
-      printf "${C_R}%-24s %10s  %-6s %-4s %-14s %-4s %-5s %s${NC}\n" \
-        "$host" "证书无效" "$tls13" "$h2" "${tempkey:0:14}" "$chain" "$code" "✗ 证书"
-      RESULTS+=("$host|999|no")
-      return
+      [[ "$cdn" == "cf" ]] || fail_note="✗ 证书"
+      printf "${C_R}%-24s %s  %-6s %-4s %-14s %-4s %-5s %s${NC}\n" \
+        "$host" "  证书无效" "$tls13" "$h2" "${tempkey:0:14}" "$chain" "$code" "$fail_note"
+    else
+      printf "${C_R}%-24s %s  %-6s %-4s %-14s %-4s %-5s %s${NC}\n" \
+        "$host" " 超时/失败" "-" "-" "-" "-" "$code" "$fail_note"
     fi
-    printf "${C_R}%-24s %10s  %-6s %-4s %-14s %-4s %-5s %s${NC}\n" \
-      "$host" "超时/失败" "-" "-" "-" "-" "$code" "✗"
-    RESULTS+=("$host|999|no")
+    RESULTS+=("$host|999|$fail_tag")
     return
   fi
 
@@ -4488,7 +4560,10 @@ render_row() {
   [[ "$chain" =~ ^[0-9]+$ && "$chain" -ge 1 && "$chain" -le 3 ]] && chain_ok="yes"
 
   # Reality 合规: TLS1.3 必须; h2 / X25519 / 短证书链 三者齐 = 推荐
-  if [[ "$tls13" == "yes" && "$certok" != "yes" ]]; then
+  # Cloudflare CDN 优先判定：TLS 参数再漂亮也不推荐，始终标出来
+  if [[ "$cdn" == "cf" ]]; then
+    qualify="${C_R}${CF_LABEL}${NC}"; mark="bad"; result_tag="cf"
+  elif [[ "$tls13" == "yes" && "$certok" != "yes" ]]; then
     qualify="${C_R}✗ 证书${NC}"; mark="bad"; result_tag="bad"
   elif [[ -n "$reality_block" ]]; then
     qualify="${C_R}✗ 链风险${NC}"; mark="bad"; result_tag="bad"
@@ -4505,21 +4580,34 @@ render_row() {
   fi
 
   ac_disp=$(awk "BEGIN{printf \"%.3f\", $ac}")
+  # 颜色与文本分开传：按纯文本宽度补齐，终端和管道/重定向(无颜色)下列都对得齐
   local ct ch cc
-  [[ "$tls13" == "yes" ]] && ct="${C_G}yes${NC}" || ct="${C_R}no${NC}"
-  [[ "$h2"   == "yes" ]] && ch="${C_G}yes${NC}" || ch="${C_Y}no${NC}"
-  if   [[ "$chain" -le 2 && "$chain" -ge 1 ]]; then cc="${C_G}${chain}${NC}"
-  elif [[ "$chain" -eq 3 ]]; then cc="${C_Y}${chain}${NC}"
-  else cc="${C_R}${chain}${NC}"; fi
+  [[ "$tls13" == "yes" ]] && ct="$C_G" || ct="$C_R"
+  [[ "$h2"   == "yes" ]] && ch="$C_G" || ch="$C_Y"
+  if   [[ "$chain" -le 2 && "$chain" -ge 1 ]]; then cc="$C_G"
+  elif [[ "$chain" -eq 3 ]]; then cc="$C_Y"
+  else cc="$C_R"; fi
 
-  printf "%-24s ${C_C}%10s${NC}  %-15b %-13b %-14s %-13b %-5s %b\n" \
-    "$host" "$ac_disp" "$ct" "$ch" "${tempkey:0:14}" "$cc" "$code" "$qualify"
+  printf "%-24s ${C_C}%10s${NC}  %s%-6s${NC} %s%-4s${NC} %-14s %s%-4s${NC} %-5s %b\n" \
+    "$host" "$ac_disp" "$ct" "$tls13" "$ch" "$h2" "${tempkey:0:14}" "$cc" "$chain" "$code" "$qualify"
 
-  if [[ "$mark" == "bad" ]]; then
+  if [[ "$result_tag" == "cf" ]]; then
+    RESULTS+=("$host|999|cf")            # 不进排名，但留个标记供汇总提示
+  elif [[ "$mark" == "bad" ]]; then
     RESULTS+=("$host|999|no")
   else
     RESULTS+=("$host|$ac|$result_tag")
   fi
+}
+
+# 汇总本轮识别到的 Cloudflare CDN 站点，说明为什么不推荐
+print_cf_note() {
+  local cf_list
+  cf_list=$(printf '%s\n' "${RESULTS[@]}" | awk -F'|' '$3=="cf" && !seen[$1]++ {printf "%s%s", (n++ ? " " : ""), $1}')
+  [[ -z "$cf_list" ]] && return 0
+  printf "\n${C_R}${C_B}✗ Cloudflare CDN 站点 (不推荐作 dest/SNI，不参与排名): ${NC}${C_R}%s${NC}\n" "$cf_list"
+  printf "${C_D}  原因: Reality 会把未认证的连接原样转发到 dest，dest 在 Cloudflare 上时落地机等于公开的 CF 反代，\n"
+  printf "        易被扫到后当「优选 IP」蹭流量；且 SNI 只解析到 CF 网段，与落地机 IP 归属对不上。${NC}\n"
 }
 
 run_batch() {
@@ -4562,7 +4650,9 @@ print_best() {
     | sort -t'|' -k1,1n -k3,3n \
     | cut -d'|' -f2-)
   if [[ -z "$sorted" ]]; then
-    printf "${C_R}没有站点满足证书有效且通过 TLS1.3，检查落地机出网/换候选列表${NC}\n"; return
+    printf "${C_R}没有可推荐的站点 (需证书有效 + TLS1.3 且未套 Cloudflare CDN)，检查落地机出网/换候选列表${NC}\n"
+    print_cf_note
+    return
   fi
   local rank=1
   while IFS='|' read -r host ac tag; do
@@ -4585,6 +4675,7 @@ print_best() {
   elif [[ -n "$top1" ]]; then
     printf "\n${C_Y}${C_B}→ 无全合规候选，备选 dest/SNI: %s${NC}\n" "$top1"
   fi
+  print_cf_note
 }
 
 # 交互输入模式：一行可输入多个，逗号或空格分隔
@@ -4605,7 +4696,11 @@ interactive_loop() {
     RESULTS=()                      # 本轮独立排名
     print_header
     for tok in "${hosts[@]}"; do render_row "$tok"; done
-    [[ ${#hosts[@]} -gt 1 ]] && print_best   # 输入多个时给本轮排名+推荐
+    if [[ ${#hosts[@]} -gt 1 ]]; then
+      print_best                    # 输入多个时给本轮排名+推荐
+    else
+      print_cf_note                 # 单站：若是 Cloudflare CDN，说明为什么不推荐
+    fi
   done
 }
 
