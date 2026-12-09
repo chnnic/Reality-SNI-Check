@@ -13,10 +13,10 @@
 - **按地区推荐**：给站点打了归属地区标签（日 / 港 / 东南亚 / 欧 / 美等），可按落地机所在大区筛「就近归属 + 全球通用」的候选，SNI 更贴合正常流量画像。
 - **握手延迟实测**：基于 `curl` 的 `time_appconnect`，多次取最小值排除抖动，量的正是 Reality 回源真正付出的那段延迟。
 - **Reality 合规检测**：基于 `openssl` 拿到 **TLS1.3 / ALPN(h2) / 临时密钥(X25519) / 证书链层数 / 证书验证结果**，不合规的站直接标记。
-- **Cloudflare CDN 识别**：自动识别套了 Cloudflare CDN 的站点（响应头 `Server: cloudflare` 或 IP 落在 Cloudflare 官方网段），在“合规”列标为 `✗ Cloudflare CDN 不推荐`，排除出排名，并在结果末尾汇总列出。
+- **Cloudflare CDN 识别**：自动识别套了 Cloudflare CDN 的站点（响应头 `Server: cloudflare` 或 IP 落在 Cloudflare 官方网段），在“合规”列标为 `✗ Cloudflare CDN 不推荐`，排除出排名，并在结果末尾汇总列出。内置候选已剔除实测套了 CF 的站；自定义输入 / `-a` 追加的站仍会检测并标记。
 - **SNI 风险避坑**：内置候选已剔除 GFWList 整域名规则命中的常见高风险 SNI；自定义输入仍会用内置 GFWList 后缀表检测并提示 `△ SNI风险`。
 - **证书链长度检查**：链太长（4+ 层）会导致 Reality 借用握手时出问题，脚本自动标出；`www.microsoft.com` 这类已知链风险站已从内置候选剔除。
-- **10 大分类、98 个内置站点**：覆盖 CDN、云、科技、金融、大学、流媒体、社交、游戏、电商、区域锚点，可按需选测。
+- **10 大分类、79 个内置站点**：覆盖 CDN、云、科技、金融、大学、流媒体、社交、游戏、电商、区域锚点，可按需选测。
 - **自动排名 + 推荐**：全合规候选（TLS1.3 + h2 + X25519 + 短链 + 证书有效，且未套 Cloudflare CDN）优先，组内再按握手升序；没有全合规候选时才给备选。
 - **交互检测**：一行可输入多个网址（逗号或空格分隔），自动去掉 `http(s)://` 和路径。
 - **零依赖污染**：不建代理、不改系统、不上报数据，纯标准 HTTPS 探测。
@@ -93,7 +93,7 @@ wget -qO Reality-SNI-Check.sh https://raw.githubusercontent.com/chnnic/Reality-S
 ```
 ════════ Reality SNI 检测 · 主菜单 ════════
   1) 快速测试   (cdn + cloud + tech，最常用)
-  2) 全部分类   (98 站，较慢)
+  2) 全部分类   (79 站，较慢)
   3) 选择分类测试
   4) 按地区推荐   (就近 + 合规)
   5) 自定义网址检测   (一行可多站)
@@ -103,7 +103,7 @@ wget -qO Reality-SNI-Check.sh https://raw.githubusercontent.com/chnnic/Reality-S
 ```
 
 - **1 快速测试**：只测最常用的 3 个分类，省时。
-- **2 全部分类**：测全部 98 站。
+- **2 全部分类**：测全部 79 站。
 - **3 选择分类测试**：进入二级菜单，分类带编号，输入数字多选（空格或逗号分隔，`a` 全选，回车返回）。
 - **4 按地区推荐**：选一个地区（日本 / 香港 / 东南亚 / 欧美等），脚本测「该地区归属站 + 全球通用站」，推荐里挑就近又合规的——落地机在哪个区就选哪个，SNI 更贴合正常流量画像。
 - **5 自定义网址检测**：手动输入网址，一行可输入多个（逗号或空格分隔）。
@@ -150,41 +150,49 @@ SNI_HOSTS="www.apple.com www.amd.com www.nus.edu.sg" ./Reality-SNI-Check.sh
 
 | 键 | 分类 | 站点数 |
 |------|------|:---:|
-| `cdn` | 全球 CDN / anycast | 9 |
-| `cloud` | 云 / 开发基础设施 | 10 |
-| `tech` | 科技 / 半导体大厂 | 14 |
-| `fin` | 金融 / 支付 / 银行 | 10 |
-| `edu` | 大学 / 教育机构 | 23 |
+| `cdn` | 全球 CDN / anycast | 8 |
+| `cloud` | 云 / 开发基础设施 | 6 |
+| `tech` | 科技 / 半导体大厂 | 13 |
+| `fin` | 金融 / 支付 / 银行 | 8 |
+| `edu` | 大学 / 教育机构 | 16 |
 | `media` | 流媒体 / 内容 | 1 |
 | `social` | 社交平台 | 2 |
-| `gaming` | 游戏平台 | 8 |
-| `ecom` | 电商 / 零售 / 品牌 | 10 |
-| `region` | 区域锚点（日 / 欧 / 东南亚 / 港 / 澳） | 11 |
+| `gaming` | 游戏平台 | 7 |
+| `ecom` | 电商 / 零售 / 品牌 | 8 |
+| `region` | 区域锚点（日 / 欧 / 东南亚 / 港 / 澳） | 10 |
 
-跑全部 98 站会花点时间；日常按落地机大区选 2~3 个分类即可，例如新加坡落地机跑 `-c cdn,cloud,edu`。
+跑全部 79 站会花点时间；日常按落地机大区选 2~3 个分类即可，例如新加坡落地机跑 `-c cdn,cloud,edu`。
 
 ---
 
 ## 输出说明
+
+以 `./Reality-SNI-Check.sh -c cloud -a "gitlab.com www.digitalocean.com"` 为例：
 
 ```
 ▎云/开发基础设施  [cloud]
 
 SNI 站点                    握手(s)  TLS1.3 h2   临时密钥       链   HTTP  合规
 --------------------------------------------------------------------------------------------
-aws.amazon.com                0.132  yes    yes  X25519         3    200   ✓ 推荐
-azure.microsoft.com           0.185  yes    yes  X25519         3    301   ✓ 推荐
-www.digitalocean.com          0.126  yes    yes  X25519         3    200   ✗ Cloudflare CDN 不推荐
-gitlab.com                    0.096  yes    yes  X25519         3    301   ✗ Cloudflare CDN 不推荐
+aws.amazon.com                0.372  yes    yes  X25519         3    200   ✓ 推荐
+azure.microsoft.com           0.167  yes    yes  X25519         3    301   ✓ 推荐
+www.oracle.com                0.085  yes    yes  X25519         3    403   ✓ 推荐
 ...
 
+▎追加站点  [-a]
+
+SNI 站点                    握手(s)  TLS1.3 h2   临时密钥       链   HTTP  合规
+--------------------------------------------------------------------------------------------
+gitlab.com                    0.072  yes    yes  X25519         3    301   ✗ Cloudflare CDN 不推荐
+www.digitalocean.com          0.086  yes    yes  X25519         3    200   ✗ Cloudflare CDN 不推荐
+
 ══ 本机最优 SNI 排名 (全合规优先，组内按握手升序) ══
-  1) aws.amazon.com           0.132s  [全合规]
+  1) www.oracle.com           0.085s  [全合规]
   ...
 
-→ 建议 dest/SNI: aws.amazon.com
+→ 建议 dest/SNI: www.oracle.com
 
-✗ Cloudflare CDN 站点 (不推荐作 dest/SNI，不参与排名): www.digitalocean.com gitlab.com
+✗ Cloudflare CDN 站点 (不推荐作 dest/SNI，不参与排名): gitlab.com www.digitalocean.com
   原因: Reality 会把未认证的连接原样转发到 dest，dest 在 Cloudflare 上时落地机等于公开的 CF 反代，
         易被扫到后当「优选 IP」蹭流量；且 SNI 只解析到 CF 网段，与落地机 IP 归属对不上。
 ```
@@ -254,7 +262,7 @@ A：检查落地机出网是否正常（`curl -I https://www.cloudflare.com`）�
 A：它现在不适合作为 VLESS-Reality 的默认候选：部分区域返回的证书链偏长（含多级/交叉签名），Reality 借用握手易出问题。脚本已从内置列表剔除它；如果手动输入，会标记为 `✗ 链风险` 并排除推荐。
 
 **Q：为什么有的站 TLS1.3 / h2 / X25519 全是 yes，却显示 `✗ Cloudflare CDN 不推荐`？**
-A：因为它套了 Cloudflare CDN。脚本靠两点识别（任一命中即算）：响应头带 `Server: cloudflare`，或实际连接 / DNS 解析到的 IP 落在 [Cloudflare 官方网段](https://www.cloudflare.com/ips/)。这类站点用作 Reality dest 会让落地机变成公开的 CF 反代被人蹭流量，且 SNI 与落地机 IP 归属不符，所以不管握手多快都不推荐，也不会进入排名。内置候选里套了 CF 的站（如 `www.cloudflare.com`）会照常测出来并标记，方便你一眼避开。
+A：因为它套了 Cloudflare CDN。脚本靠两点识别（任一命中即算）：响应头带 `Server: cloudflare`，或实际连接 / DNS 解析到的 IP 落在 [Cloudflare 官方网段](https://www.cloudflare.com/ips/)。这类站点用作 Reality dest 会让落地机变成公开的 CF 反代被人蹭流量，且 SNI 与落地机 IP 归属不符，所以不管握手多快都不推荐，也不会进入排名。实测套了 CF 的站（如 `www.cloudflare.com`、`gitlab.com`、`www.paypal.com`）已从内置候选剔除；手动输入或用 `-a` 追加时仍会被检测出来并标记。站点更换 CDN 后结果会随之变化，以实测为准。
 
 **Q：结果每次不完全一样？**
 A：握手延迟受实时网络波动影响。建议对候选站隔几小时多测两轮，选**又快又稳**的——抖动大的站会变成偶发的连不上。

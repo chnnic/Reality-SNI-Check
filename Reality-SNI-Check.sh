@@ -42,10 +42,10 @@ set -u
 
 # ================== 内置候选站点：按分类组织 ==================
 # 脚本会自动测每站在【本机】的握手延迟+合规+证书链，不合适的自动标记，不用手删。
+# 已剔除实测套了 Cloudflare CDN 的站 (不推荐作 dest)；手动输入这类站仍会被检测并标记。
 # 分类键: cdn cloud tech fin edu media social gaming ecom region  (用 -c 选，见 -h)
 
 GRP_cdn=(                      # 全球 CDN / anycast，任何区就近命中，最干净
-  www.cloudflare.com          # 套 Cloudflare CDN 的站会被自动标记「不推荐」，留作对照
   www.apple.com
   www.icloud.com
   gateway.icloud.com
@@ -58,10 +58,6 @@ GRP_cdn=(                      # 全球 CDN / anycast，任何区就近命中，
 GRP_cloud=(                   # 云/开发基础设施，TLS 一般极规范
   aws.amazon.com
   azure.microsoft.com
-  www.digitalocean.com
-  gitlab.com
-  registry.npmjs.org
-  www.jsdelivr.com
   www.vercel.com
   www.netlify.com
   www.oracle.com
@@ -71,7 +67,6 @@ GRP_tech=(                    # 科技/半导体/硬件大厂
   www.amd.com
   www.intel.com
   www.nvidia.com
-  www.qualcomm.com
   www.arm.com
   www.tesla.com
   www.samsung.com
@@ -84,8 +79,6 @@ GRP_tech=(                    # 科技/半导体/硬件大厂
   www.adobe.com
 )
 GRP_fin=(                     # 金融/支付/银行，证书规矩全球可达
-  www.paypal.com
-  www.visa.com
   www.mastercard.com
   www.americanexpress.com
   www.stripe.com
@@ -99,25 +92,18 @@ GRP_edu=(                     # 大学/教育机构，冷门不被封，选 CDN 
   www.mit.edu
   www.stanford.edu
   www.harvard.edu
-  www.berkeley.edu
   www.cornell.edu
-  www.princeton.edu
   www.yale.edu
-  www.columbia.edu
-  www.ox.ac.uk
   www.cam.ac.uk
   www.imperial.ac.uk
   www.ethz.ch
-  www.epfl.ch
   www.u-tokyo.ac.jp
   www.kyoto-u.ac.jp
   www.nus.edu.sg
-  www.ntu.edu.sg
   www.hku.hk
   www.hkust.edu.hk
   www.tsinghua.edu.cn
   www.pku.edu.cn
-  www.unimelb.edu.au
   www.utoronto.ca
 )
 GRP_media=(                   # 流媒体/内容平台
@@ -128,7 +114,6 @@ GRP_social=(                  # 社交平台 (dest 从落地机方向可达即�
   www.snapchat.com
 )
 GRP_gaming=(                  # 游戏平台/发行商
-  www.epicgames.com
   www.riotgames.com
   www.ea.com
   www.ubisoft.com
@@ -142,9 +127,7 @@ GRP_ecom=(                    # 电商/零售/品牌
   www.walmart.com
   www.target.com
   www.bestbuy.com
-  www.shopify.com
   www.alibaba.com
-  www.ikea.com
   www.nike.com
   www.adidas.com
   www.zara.com
@@ -156,7 +139,6 @@ GRP_region=(                  # 区域锚点 (按落地机大区就近选，最�
   www.mercedes-benz.com       # 欧洲
   www.bmw.com
   www.audi.com
-  www.lufthansa.com
   www.singaporeair.com        # 东南亚
   www.cathaypacific.com       # 香港
   www.qantas.com              # 澳洲
@@ -203,12 +185,12 @@ cat_hosts() {
 host_region() {
   case "$1" in
     www.lovelive-anime.jp|www.yahoo.co.jp|www.ana.co.jp|www.u-tokyo.ac.jp|www.kyoto-u.ac.jp) echo jp ;;
-    www.mercedes-benz.com|www.bmw.com|www.audi.com|www.lufthansa.com|www.ox.ac.uk|www.cam.ac.uk|www.imperial.ac.uk|www.ethz.ch|www.epfl.ch|www.zara.com|www.ikea.com|www.adidas.com) echo eu ;;
-    www.nus.edu.sg|www.ntu.edu.sg|www.singaporeair.com) echo sg ;;
+    www.mercedes-benz.com|www.bmw.com|www.audi.com|www.cam.ac.uk|www.imperial.ac.uk|www.ethz.ch|www.zara.com|www.adidas.com) echo eu ;;
+    www.nus.edu.sg|www.singaporeair.com) echo sg ;;
     www.hku.hk|www.hkust.edu.hk|www.cathaypacific.com) echo hk ;;
     www.tsinghua.edu.cn|www.pku.edu.cn|www.alibaba.com) echo cn ;;
-    www.qantas.com|www.unimelb.edu.au) echo au ;;
-    www.mit.edu|www.stanford.edu|www.harvard.edu|www.berkeley.edu|www.cornell.edu|www.princeton.edu|www.yale.edu|www.columbia.edu|www.utoronto.ca) echo us ;;
+    www.qantas.com) echo au ;;
+    www.mit.edu|www.stanford.edu|www.harvard.edu|www.cornell.edu|www.yale.edu|www.utoronto.ca) echo us ;;
     *) echo global ;;
   esac
 }
